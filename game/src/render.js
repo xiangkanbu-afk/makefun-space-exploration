@@ -25,7 +25,7 @@ function panel(ctx, x, y, w, h) {
   ctx.stroke();
 }
 
-function drawSystem(ctx, sys, zoom) {
+function drawSystem(ctx, sys, zoom, showLabels) {
   const glow = ctx.createRadialGradient(sys.x, sys.y, 4, sys.x, sys.y, sys.starRadius * 3);
   glow.addColorStop(0, sys.starColor);
   glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
@@ -39,13 +39,15 @@ function drawSystem(ctx, sys, zoom) {
   ctx.beginPath();
   ctx.arc(sys.x, sys.y, sys.starRadius, 0, Math.PI * 2);
   ctx.fill();
-  sans(ctx, Math.round(22 / zoom));
-  ctx.fillStyle = COLORS.text;
-  ctx.textAlign = 'center';
-  ctx.fillText(sys.name.toUpperCase(), sys.x, sys.y - sys.starRadius - 16);
+  if (showLabels) {
+    sans(ctx, Math.round(22 / zoom));
+    ctx.fillStyle = COLORS.text;
+    ctx.textAlign = 'center';
+    ctx.fillText(sys.name.toUpperCase(), sys.x, sys.y - sys.starRadius - 16);
+  }
 }
 
-function drawStation(ctx, station, state, zoom) {
+function drawStation(ctx, station, state, zoom, showLabels) {
   ctx.fillStyle = '#1c2b4a';
   ctx.strokeStyle = COLORS.station;
   ctx.lineWidth = 2 / zoom;
@@ -61,13 +63,15 @@ function drawStation(ctx, station, state, zoom) {
   ctx.ellipse(0, 0, 44, 16, 0, 0, Math.PI * 2);
   ctx.stroke();
   ctx.restore();
-  sans(ctx, Math.round(15 / zoom));
-  ctx.fillStyle = COLORS.station;
-  ctx.textAlign = 'center';
-  ctx.fillText('HELIOS STATION', station.x, station.y - 56);
+  if (showLabels) {
+    sans(ctx, Math.round(15 / zoom));
+    ctx.fillStyle = COLORS.station;
+    ctx.textAlign = 'center';
+    ctx.fillText('HELIOS STATION', station.x, station.y - 56);
+  }
 }
 
-function drawPlanet(ctx, state, p) {
+function drawPlanet(ctx, state, p, showLabels) {
   const zoom = state.camera.zoom;
   ctx.fillStyle = p.color;
   ctx.beginPath();
@@ -95,13 +99,13 @@ function drawPlanet(ctx, state, p) {
       ctx.fill();
     }
   }
-  if ((p.anomaly || p.derelict) && !p.scanned) {
+  if (showLabels && (p.anomaly || p.derelict) && !p.scanned) {
     sans(ctx, Math.round(20 / zoom));
     ctx.fillStyle = COLORS.accent;
     ctx.textAlign = 'center';
     ctx.fillText('?', p.x, p.y - p.radius - 14);
   }
-  if (p.scanned) {
+  if (showLabels && p.scanned) {
     ctx.fillStyle = COLORS.accent;
     ctx.beginPath();
     ctx.moveTo(p.x, p.y - p.radius - 16);
@@ -110,12 +114,33 @@ function drawPlanet(ctx, state, p) {
     ctx.lineTo(p.x - 6, p.y - p.radius - 8);
     ctx.closePath();
     ctx.fill();
-    sans(ctx, Math.round(15 / zoom));
+    // A dark pill behind the two label lines keeps the name and resource
+    // readable where they sit over a bright planet or starfield.
+    const fs = Math.round(15 / zoom);
+    sans(ctx, fs);
+    const resText = p.harvested ? `${p.resource} — mined` : p.resource;
+    const labelW = Math.max(ctx.measureText(p.name).width, ctx.measureText(resText).width) + 16;
+    // Keep the label clear of the right-hand HUD panels (the ship log and,
+    // when open, the scan panel share the left edge CANVAS_W - 376): if the
+    // label's screen box would run under one of them, shift it left in
+    // world units so its right edge stops short of the panel.
+    let labelX = p.x;
+    const labelTop = (p.y + p.radius + 24 - fs - 5 - state.camera.y) * zoom + CANVAS_H / 2;
+    const labelBottom = labelTop + (fs * 2 + 24) * zoom;
+    const hitsRightPanel = (labelTop < 232 && labelBottom > 16)
+      || (state.scanOpen && labelTop < 448 && labelBottom > 248);
+    if (hitsRightPanel) {
+      const rightEdge = (p.x + labelW / 2 - state.camera.x) * zoom + CANVAS_W / 2;
+      const panelLeft = CANVAS_W - 376;
+      if (rightEdge > panelLeft - 8) labelX = p.x - (rightEdge - (panelLeft - 8)) / zoom;
+    }
+    ctx.fillStyle = 'rgba(2, 4, 12, 0.68)';
+    ctx.fillRect(labelX - labelW / 2, p.y + p.radius + 24 - fs - 5, labelW, fs * 2 + 24);
     ctx.fillStyle = COLORS.text;
     ctx.textAlign = 'center';
-    ctx.fillText(p.name, p.x, p.y + p.radius + 24);
+    ctx.fillText(p.name, labelX, p.y + p.radius + 24);
     ctx.fillStyle = COLORS.dim;
-    ctx.fillText(p.harvested ? `${p.resource} — mined` : p.resource, p.x, p.y + p.radius + 42);
+    ctx.fillText(resText, labelX, p.y + p.radius + 42);
   }
   if (state.scanTarget === p && state.scanOpen) {
     ctx.strokeStyle = COLORS.accent;
@@ -282,7 +307,7 @@ function drawHUD(ctx, state) {
 }
 
 function drawTitle(ctx, state) {
-  ctx.fillStyle = 'rgba(2, 4, 12, 0.55)';
+  ctx.fillStyle = 'rgba(2, 4, 12, 0.78)';
   ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
   sans(ctx, 64);
   ctx.fillStyle = '#ffffff';
@@ -399,9 +424,16 @@ export function render(ctx, state) {
     ctx.fill();
   }
   ctx.globalAlpha = 1;
-  for (const sys of world.systems) drawSystem(ctx, sys, cam.zoom);
-  drawStation(ctx, world.station, state, cam.zoom);
-  for (const p of world.planets) drawPlanet(ctx, state, p);
+  // World text labels show only while playing. On the title screen the big
+  // title and instruction panel own the centre of the frame, so labels there
+  // used to show through the scrim and collide with the title (e.g. HELIOS
+  // STATION, TARN); on the summary screens the same labels ghosted through
+  // around the summary panel. Labels return in play, where the HUD leaves
+  // the map readable.
+  const showWorldLabels = state.mode === 'playing';
+  for (const sys of world.systems) drawSystem(ctx, sys, cam.zoom, showWorldLabels);
+  drawStation(ctx, world.station, state, cam.zoom, showWorldLabels);
+  for (const p of world.planets) drawPlanet(ctx, state, p, showWorldLabels);
   if (state.navTarget) drawNavTarget(ctx, state);
   drawShip(ctx, ship, state.elapsed);
   ctx.restore();
